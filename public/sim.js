@@ -312,7 +312,7 @@ return { armRoot, yawG, shG, elG, wrG, fingers, grabPoint, tipPoint, guideLine, 
 
 // 지금 처리 중인 로봇팔의 부품 (useArm 으로 바꿔 끼움)
 let armRoot, yawG, shG, elG, wrG, fingers, grabPoint, tipPoint, guideLine, guideDot;
-let joint, vel, gripWait, touch;
+let joint, vel, gripWait, touch, autoG;
 const PAD_IN = 0.043;   // 손가락 중심 ~ 안쪽 고무 패드 면 거리
 // 손가락이 열리는 방향 (위에서 본 단위 벡터)
 function fingerDir(f) {
@@ -361,6 +361,7 @@ function makeArm(glowHex, guideHex) {
     joint: { ...HOME },
     vel: { yaw: 0, shoulder: 0, elbow: 0 },
     gripWait: { t: 0, failed: false },   // 폰 '집기' 후 잡기 대기 시간
+    autoG: { near: 0, hold: false, armed: true },   // 자동 집기: 머문 시간, 폰이 '닫힘'을 받을 때까지 유지, 다시 켜짐
     touch: { prev: null, last: 0 },      // 접촉 진동 상태
     held: null, grip: 0, gripVis: 0,
     phoneId: null,                       // 조종하는 폰 번호
@@ -370,7 +371,7 @@ function makeArm(glowHex, guideHex) {
 }
 function useArm(a) {
   curArm = a;
-  ({ armRoot, yawG, shG, elG, wrG, fingers, grabPoint, tipPoint, guideLine, guideDot, joint, vel, gripWait, touch } = a);
+  ({ armRoot, yawG, shG, elG, wrG, fingers, grabPoint, tipPoint, guideLine, guideDot, joint, vel, gripWait, touch, autoG } = a);
   state.held = a.held;
   state.grip = a.grip;
   state.gripVis = a.gripVis;
@@ -834,6 +835,7 @@ const input = {
   keyLock: false,
 };
 const IDLE_INPUT = { yaw: 0, shoulder: 0, elbow: 0, grip: 0, speed: 1 };
+input.autoGrip = true;   // 키보드로 조종할 때 자동 집기 (T 로 켜고 끔)
 // 웹캠 손 조종: 집게 목표(회전·앞뒤·높이)와 집게 상태. 켜져 있으면 1번 로봇팔(1P)을 조종
 input.cam = { active: false, t: 0, yawRight: 0, reach: 1.85, height: 1.3, grip: 0 };
 
@@ -917,6 +919,7 @@ function onPhoneMessage(m, from) {
     input.phones[id] = {
       yaw: +m.yaw || 0, shoulder: +m.shoulder || 0, elbow: +m.elbow || 0,
       grip: Math.max(0, Math.min(1, +m.grip || 0)), speed: +m.speed || 1, t: now,
+      auto: m.auto !== 0,   // 자동 집기 (폰에서 끌 수 있음, 예전 폰은 켜짐으로)
     };
   } else if (m.type === 'event') {
     handleEvent(m.name);
@@ -940,6 +943,10 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyE') setTheme(state.themeIndex + 1);
   if (e.code === 'KeyC') setCam(state.camMode + 1);
   if (e.code === 'KeyG') input.keyLock = !input.keyLock;
+  if (e.code === 'KeyT') {
+    input.autoGrip = !input.autoGrip;
+    showBanner(input.autoGrip ? '자동 집기 켜짐' : '자동 집기 꺼짐', input.autoGrip ? '열린 집게가 물건에 닿을 만큼 다가가면 저절로 닫혀요' : 'Space · G 로 직접 집어요', input.autoGrip ? 'success' : 'warn', 1400);
+  }
   if (e.code === 'Backspace') restartMission();
   if (e.code === 'KeyN') nextMission(true);
   if (e.code === 'KeyB') toggleMode();
@@ -1130,16 +1137,21 @@ function onLanded(o, support) {
 }
 
 // ---------------- 집기 ----------------
-function tryGrab() {
+// 집게 가운데(잡는 점)가 물건 안쪽 높이에 있고, 가로로 maxD 안이면 잡을 수 있음. extraY: 높이 여유
+function findGrabbable(maxD = 0.2, extraY = 0) {
   const gp = grabPoint.getWorldPosition(new THREE.Vector3());
   let best = null, bestD = 1e9;
   for (const o of state.objects) {
-    if (o.held || o.locked) continue;
+    if (o.held || o.locked || o.dead) continue;
     const p = o.mesh.position;
     const dh = Math.hypot(gp.x - p.x, gp.z - p.z);
-    const inY = gp.y > p.y - o.hy - 0.02 && gp.y < p.y + o.hy + 0.06;
-    if (dh < 0.2 && inY && dh < bestD) { best = o; bestD = dh; }
+    const inY = gp.y > p.y - o.hy - 0.02 - extraY && gp.y < p.y + o.hy + 0.06 + extraY;
+    if (dh < maxD && inY && dh < bestD) { best = o; bestD = dh; }
   }
+  return best;
+}
+function tryGrab() {
+  const best = findGrabbable(0.2);
   if (!best) return;
   // 위에 다른 물건이 올려져 있으면 같이 떨어지도록 그냥 집음
   best.held = true;
@@ -1459,6 +1471,7 @@ function placeArms() {
     Object.assign(joint, state.mode === 'battle' ? BATTLE_HOME : HOME);
     vel.yaw = vel.shoulder = vel.elbow = 0;
     gripWait.t = 0; gripWait.failed = false;
+    autoG.near = 0; autoG.hold = false; autoG.armed = true;
     applyJoints(joint);
     a.spheres = null;
     saveArm(a);
@@ -1716,6 +1729,7 @@ function armStep(a, dt, now) {
     const src = a.phoneId != null ? input.phones[a.phoneId] : null;
     L = src && now - src.t < 500 ? src : IDLE_INPUT;
   }
+  const phoneLive = !camOn && L !== IDLE_INPUT;
   const k = a.keyboard && !camOn ? input.keys : NO_KEYS;
   const keyLock = a.keyboard && !camOn && input.keyLock;
   const key = (a, b) => (k.has(a) ? 1 : 0) - (k.has(b) ? 1 : 0);
@@ -1781,12 +1795,34 @@ function armStep(a, dt, now) {
     }
     if (gripWait.failed && !state.held) phoneGrip = 0;
     state.grip = playing ? Math.max(phoneGrip, k.has('Space') ? 1 : 0, keyLock ? 1 : 0) : 0;
+
+    // 자동 집기: 열린 집게가 잡을 수 있는 위치에 잠깐(0.15초) 머물면 저절로 닫음 (카메라 조종은 손 모양으로 직접)
+    const autoOn = !camOn && playing && (phoneLive ? L.auto !== false : a.keyboard && input.autoGrip);
+    if (autoG.hold) {
+      // 폰이 '닫힘'을 받아 집기 신호를 보내기 시작하면 평소처럼 (그 뒤 '놓기'로 놓음)
+      if (state.grip > 0.5 || !state.held) autoG.hold = false;
+      else state.grip = 1;
+    }
+    if (!autoOn || state.held || state.grip > 0.3) autoG.near = 0;
+    else if (!autoG.armed) {
+      // 놓은 뒤에는 집게가 물건에서 충분히 떨어져야 다시 켜짐 (놓자마자 다시 잡지 않게)
+      if (!findGrabbable(0.32, 0.25)) autoG.armed = true;
+    } else if (findGrabbable(0.13, 0)) {
+      autoG.near += dt;
+      if (autoG.near >= 0.15) {
+        autoG.near = 0;
+        autoG.hold = true;
+        state.grip = 1;
+        if (a.keyboard && !phoneLive) input.keyLock = true;   // 키보드: G(잠금)로 닫힌 것처럼 → G 로 놓기
+        feedback({ text: '자동 집기! · 놓을 때는 [놓기]' });
+      }
+    } else autoG.near = 0;
   }
 
   // 집게
   state.gripVis += (state.grip - state.gripVis) * (1 - Math.exp(-dt * 14));
   if (!state.held && state.grip > 0.55) tryGrab();
-  if (state.held && state.grip < 0.35) releaseHeld();
+  if (state.held && state.grip < 0.35) { releaseHeld(); autoG.armed = false; autoG.hold = false; }
   // 잡은 물건을 집게 가운데로 정렬하는 짧은 애니메이션
   if (state.held && state.held.grabAnim) {
     const ga = state.held.grabAnim, kk = 1 - Math.exp(-dt * 20);
@@ -2033,7 +2069,7 @@ requestAnimationFrame(frame);
 // 디버그용 (브라우저 콘솔에서 상태 확인)
 window.__sim = {
   state, input, tick, camera, rec, arms, players, battle, useArm, saveArm, enterBattle, enterMission, fingerDir, fingerContactDist, worldYaw,
-  poseInvalid, resolveContacts, floorDepth, armSpheres, applyJoints, handCam, camIK,
+  poseInvalid, resolveContacts, floorDepth, armSpheres, applyJoints, handCam, camIK, findGrabbable,
   get joint() { return arms[0].joint; }, get tipPoint() { return arms[0].tipPoint; }, get grabPoint() { return arms[0].grabPoint; },
   get fingers() { return arms[0].fingers; }, get wrG() { return arms[0].wrG; },
 };

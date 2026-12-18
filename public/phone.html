@@ -22,6 +22,8 @@
   header { flex-wrap: wrap; row-gap: 4px; }
   #vibChip { cursor: pointer; padding: 2px 8px; margin: -2px -4px; border-radius: 99px; border: 1px solid var(--line); }
   #vibChip .dot.warn { background: var(--warn); }
+  #autoChip { cursor: pointer; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  #autoChip.on { background: var(--ok); color: #001; border-color: transparent; font-weight: 700; }
   /* 접촉할 때 화면 테두리가 번쩍 (진동이 안 느껴져도 보이도록) */
   #flash { position: fixed; inset: 0; pointer-events: none; z-index: 20; border: 8px solid transparent; }
   #flash.touch { animation: flashTouch .28s ease-out; }
@@ -101,7 +103,7 @@
   <div class="meter"><span>베이스 회전</span><div class="bar"><i class="center"></i><i class="fill" id="bYaw"></i></div><span class="val" id="vYaw">0</span></div>
   <div class="meter"><span>어깨</span><div class="bar"><i class="center"></i><i class="fill" id="bSh"></i></div><span class="val" id="vSh">0</span></div>
   <div class="meter"><span>팔꿈치</span><div class="bar"><i class="center"></i><i class="fill" id="bEl"></i></div><span class="val" id="vEl">0</span></div>
-  <div class="grip-state">집게: <b id="gripText">열림</b> · <span id="bgName">배경 -</span></div>
+  <div class="grip-state">집게: <b id="gripText">열림</b> · <span id="autoChip" role="button" tabindex="0" title="열린 집게가 물건을 잡을 수 있을 만큼 다가가면 저절로 닫혀요">자동 집기</span> · <span id="bgName">배경 -</span></div>
 </div>
 
 <p class="help">
@@ -246,6 +248,21 @@ let zero = null;
 const speeds = [['느림', 0.5], ['보통', 1], ['빠름', 1.6]];
 let speedIdx = 1;
 let grip = false;
+// 자동 집기: 열린 집게가 물건을 잡을 수 있을 만큼 다가가면 PC가 저절로 닫음 (기본 켜짐, 이 폰에 기억)
+let autoGrip = true;
+try { autoGrip = localStorage.getItem('tiltarm-autogrip') !== '0'; } catch { /* 무시 */ }
+function showAuto() {
+  $('autoChip').classList.toggle('on', autoGrip);
+  $('autoChip').textContent = autoGrip ? '자동 집기 켜짐' : '자동 집기 꺼짐';
+}
+$('autoChip').addEventListener('click', () => {
+  autoGrip = !autoGrip;
+  try { localStorage.setItem('tiltarm-autogrip', autoGrip ? '1' : '0'); } catch { /* 무시 */ }
+  showAuto();
+  toast(autoGrip ? '자동 집기 켜짐 · 물건 위에서 잠깐 멈추면 저절로 집어요' : '자동 집기 꺼짐 · [집기] 버튼으로 집어요');
+  buzz(15);
+});
+showAuto();
 let elbowDir = 0;               // -1 올리기, +1 내리기
 const out = { yaw: 0, shoulder: 0 };
 
@@ -275,7 +292,7 @@ ctl.onSensor((r) => {
 setInterval(() => {
   if (!zero) return;
   const s = speeds[speedIdx][1];
-  ctl.send({ type: 'ctrl', yaw: out.yaw, shoulder: out.shoulder, elbow: elbowDir, grip: grip ? 1 : 0, speed: s });
+  ctl.send({ type: 'ctrl', yaw: out.yaw, shoulder: out.shoulder, elbow: elbowDir, grip: grip ? 1 : 0, speed: s, auto: autoGrip ? 1 : 0 });
   setBar($('bYaw'), $('vYaw'), out.yaw);
   setBar($('bSh'), $('vSh'), out.shoulder);
   setBar($('bEl'), $('vEl'), -elbowDir);
